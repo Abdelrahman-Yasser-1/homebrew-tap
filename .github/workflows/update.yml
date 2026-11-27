@@ -1,0 +1,55 @@
+# Keeps Formula/maclean.rb pointed at the latest maclean release.
+# Runs every day, and can be started by hand from the Actions tab
+# (or with: gh workflow run update.yml -R Abdelrahman-Yasser-1/homebrew-tap).
+name: update formulae
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  maclean:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Point the formula at the latest release
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo Abdelrahman-Yasser-1/maclean --json tagName --jq .tagName)
+          url="https://github.com/Abdelrahman-Yasser-1/maclean/archive/refs/tags/${tag}.tar.gz"
+          if grep -q "\"${url}\"" Formula/maclean.rb; then
+            echo "Formula already points at ${tag}."
+            exit 0
+          fi
+          sha=$(curl -fsSL "$url" | shasum -a 256 | cut -d' ' -f1)
+          sed -i '' -E \
+            -e "s|^  url \".*\"|  url \"${url}\"|" \
+            -e "s|^  sha256 \".*\"|  sha256 \"${sha}\"|" \
+            Formula/maclean.rb
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Test the formula
+        if: steps.bump.outputs.tag != ''
+        run: |
+          brew tap-new --no-git local/test >/dev/null
+          cp Formula/maclean.rb "$(brew --repository)/Library/Taps/local/homebrew-test/Formula/"
+          brew install --formula local/test/maclean
+          brew test local/test/maclean
+          brew audit --strict local/test/maclean
+
+      - name: Commit
+        if: steps.bump.outputs.tag != ''
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "Abdelrahman Yasser"
+          git config user.email "101949827+Abdelrahman-Yasser-1@users.noreply.github.com"
+          git commit -am "maclean ${TAG#v}"
+          git push
